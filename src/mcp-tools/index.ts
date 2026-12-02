@@ -10,25 +10,25 @@ import { publicVerifiedSchoolResult } from '../job-verification.js';
 import { sourceRefresh, sourceReadOptions } from '../source-read-query.js';
 import { checked, equalTarget, features, object, project, rows, type Projection } from './validation.js';
 import { mcpOutputSchema } from './output-schema.js';
+import { createPager, pageArgs } from './pagination.js';
 
 export type McpReadProvider = Pick<SchoolProvider, 'capabilities' | 'courseTerms' | 'courses' | 'course' | 'activity'
   | 'assignments' | 'assignment' | 'tasks' | 'validateTasks' | 'calendar' | 'validateCalendar' | 'timetable' | 'attendance' | 'learningStatus'>;
 export type McpReadStore = Pick<Store, 'listCompletionsForCourses'>;
 const id = z.string().regex(/^[1-9]\d{0,15}$/);
-const limit = z.number().int().min(1).max(200).default(50);
 const maxTextChars = z.number().int().min(100).max(30_000).default(10_000);
 const schemas = {
   alms_get_capabilities: z.object({}).strict(),
-  alms_list_terms: z.object({ limit }).strict(),
-  alms_list_courses: z.object({ termId: id.optional(), limit }).strict(),
-  alms_get_course: z.object({ courseId: id, weekId: id.optional(), limit, refresh: sourceRefresh.optional() }).strict(),
+  alms_list_terms: z.object({ ...pageArgs }).strict(),
+  alms_list_courses: z.object({ termId: id.optional(), ...pageArgs }).strict(),
+  alms_get_course: z.object({ courseId: id, weekId: id.optional(), ...pageArgs, refresh: sourceRefresh.optional() }).strict(),
   alms_get_activity: z.object({ courseId: id, activityId: id, maxTextChars }).strict(),
-  alms_list_assignments: z.object({ courseId: id, limit, refresh: sourceRefresh.optional() }).strict(),
+  alms_list_assignments: z.object({ courseId: id, ...pageArgs, refresh: sourceRefresh.optional() }).strict(),
   alms_get_assignment: z.object({ courseId: id, assignmentId: id, maxTextChars, refresh: sourceRefresh.optional() }).strict(),
-  alms_list_tasks: z.object({ courseId: id.optional(), limit, refresh: sourceRefresh.optional() }).strict(),
-  alms_get_calendar: z.object({ start: z.string(), end: z.string(), courseId: id.optional(), limit, refresh: sourceRefresh.optional() }).strict(),
-  alms_get_timetable: z.object({ limit }).strict(),
-  alms_get_attendance: z.object({ courseId: id.optional(), limit }).strict(),
+  alms_list_tasks: z.object({ courseId: id.optional(), ...pageArgs, refresh: sourceRefresh.optional() }).strict(),
+  alms_get_calendar: z.object({ start: z.string(), end: z.string(), courseId: id.optional(), ...pageArgs, refresh: sourceRefresh.optional() }).strict(),
+  alms_get_timetable: z.object({ ...pageArgs }).strict(),
+  alms_get_attendance: z.object({ courseId: id.optional(), ...pageArgs }).strict(),
   alms_get_learning_status: z.object({ courseId: id, activityId: id }).strict(),
 };
 type ToolName = keyof typeof schemas;
@@ -84,6 +84,7 @@ function toolError(error: unknown): McpReadToolResult {
       MCP_SOURCE_INVALID: '학교 응답 형식을 확인하지 못했습니다.', MCP_RESPONSE_TOO_LARGE: '응답이 큽니다. 강좌·주차·기간 또는 limit을 줄여 조회해 주세요.',
       MCP_FEATURE_UNAVAILABLE: '이 조회 기능은 아직 제공하지 않습니다.', MCP_CANCELLED: '조회가 취소됐습니다.',
       SCHOOL_PROVIDER_UNAVAILABLE: '이 학교 정보는 아직 조회할 수 없습니다.', MCP_RESOURCE_UNSUPPORTED: '이 자료 형식은 아직 지원하지 않습니다.',
+      MCP_CURSOR_STALE: '목록이 바뀌었습니다. 첫 페이지부터 다시 조회해 주세요.',
       MCP_TIMEOUT: '조회 시간이 초과됐습니다.', MCP_BUSY: '이전 조회가 진행 중입니다. 잠시 후 다시 시도해 주세요.',
       RATE_LIMITED: '잠시 후 다시 시도해 주세요.', NOT_FOUND: '선택한 학교 항목을 찾지 못했습니다.',
     };
@@ -106,8 +107,10 @@ function toolError(error: unknown): McpReadToolResult {
 /** Read-only adapter. No school HTTP client, bytes, playback or submission method is available here. */
 export function createMcpReadTools({ provider, store }: { provider: McpReadProvider; store: McpReadStore }): McpReadTools {
   const active = new Set<string>();
+  const paginate = createPager();
   const definitions: McpReadToolDefinition[] = (Object.keys(schemas) as ToolName[]).map(name => ({ name,
-    description: descriptions[name], inputSchema: z.toJSONSchema(schemas[name], { target: 'draft-7', io: 'input' }), outputSchema: mcpOutputSchema(name),
+    description: descriptions[name] + (Object.hasOwn(schemas[name].shape, 'cursor')
+      ? ' Pass meta.nextCursor with the same selection filters for the next page. Omit refresh on continuation.' : ''), inputSchema: z.toJSONSchema(schemas[name], { target: 'draft-7', io: 'input' }), outputSchema: mcpOutputSchema(name),
     annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: true } }));
   return {
     listToolDefinitions: () => structuredClone(definitions),
@@ -116,6 +119,7 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
         if (!Object.hasOwn(schemas, name)) throw new AppError(400, 'MCP_INVALID_ARGUMENTS', 'Unknown tool');
         if (!principal.scopes.includes('alms:read')) throw new AppError(403, 'MCP_SCOPE_INSUFFICIENT', 'Read scope required');
         const parsed = schemas[name as ToolName].parse(args === undefined ? {} : args) as Record<string, unknown>;
+        if (parsed.cursor && parsed.refresh) throw new AppError(400, 'MCP_INVALID_ARGUMENTS', 'Continue without refresh');
         // Do not accept owner/session/token/URL arguments, including additional fields.
         const signal = AbortSignal.any([options.signal, AbortSignal.timeout(30_000)]);
         live(signal);
@@ -130,12 +134,16 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
           const projection: Projection = { textTruncated: false, textLimit: Number(parsed.maxTextChars ?? 10_000) };
           const meta: Record<string, unknown> = { source: 'school', schoolRecordWrites: false, textTruncated: false };
           let data: unknown, finalProof = false;
-          const take = <T>(items: readonly T[], sourceComplete?: unknown): T[] => {
-            const cap = Number(parsed.limit ?? 50), hasMore = items.length > cap;
-            Object.assign(meta, { limit: cap, returnedCount: Math.min(items.length, cap), hasMore, truncated: hasMore,
-              complete: hasMore ? false : sourceComplete === true ? true : null });
-            return items.slice(0, cap);
+          const cursor = parsed.cursor as string | undefined;
+          const filters = [parsed.termId, parsed.courseId, parsed.weekId, parsed.start, parsed.end];
+          const take = <T>(items: readonly T[], identity: (item: T) => unknown, sourceComplete = false, view?: unknown) => {
+            const page = paginate(items, identity, [name, principal.userId, principal.authorizationId, filters, view], Number(parsed.limit), cursor, sourceComplete);
+            Object.assign(meta, page.meta);
+            return page;
           };
+          const key = (item: Record<string, unknown>) => [item.courseId ?? null, item.id];
+          const observed = (value: unknown) => { if (typeof value === 'string') meta.sourceCheckedAt = value; };
+          if (parsed.refresh) meta.refreshRequested = parsed.refresh;
           const read = async <T>(run: () => Promise<T>): Promise<T> => { live(signal); const result = await run(); live(signal); return result; };
           const ownerCompletions = async (courses: readonly string[]) => {
             if (courses.length > 100 || courses.some(course => !id.safeParse(course).success)) throw invalid();
@@ -153,29 +161,36 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
             case 'alms_list_terms': {
               if (!provider.courseTerms) throw unavailable();
               const raw = safeSource('CourseTerms', await read(() => provider.courseTerms!(context)));
-              data = { ...object(project('CourseTerms', raw, projection)), items: take(rows(raw.items)).map(item => project('CourseTerm', item, projection)) }; break;
+              data = { defaultTermId: raw.defaultTermId, items: take(rows(raw.items), key, false, raw.defaultTermId).data.map(item => project('CourseTerm', item, projection)) }; break;
             }
             case 'alms_list_courses': {
               if (!provider.courses) throw unavailable();
               const raw = safeSource('CourseList', await read(() => provider.courses!(context, parsed.termId ? { termId: String(parsed.termId) } : {})));
               if (parsed.termId && (raw.selectedTermId !== parsed.termId || rows(raw.items).some(item => item.termId !== parsed.termId))) throw invalid();
-              data = { ...object(project('CourseList', raw, projection)), items: take(rows(raw.items)).map(item => project('Course', item, projection)) }; break;
+              data = { term: raw.term, selectedTermId: raw.selectedTermId,
+                items: take(rows(raw.items), key, false, [raw.selectedTermId, raw.term]).data.map(item => project('Course', item, projection)) }; break;
             }
             case 'alms_get_course': {
               if (!provider.course) throw unavailable();
               const raw = safeSource('CourseContent', await read(() => provider.course!(context, String(parsed.courseId), { ...revalidation, signal, validate })));
               equalTarget(raw.course, String(parsed.courseId), 'id');
-              const all = rows(raw.weeks); let left = Number(parsed.limit), total = 0;
+              const all = rows(raw.weeks);
               for (const week of all) for (const activity of rows(week.activities)) equalTarget(activity, String(parsed.courseId));
               const selected = parsed.weekId ? all.filter(week => week.id === parsed.weekId) : all;
               if (parsed.weekId && selected.length !== 1) throw new AppError(404, 'NOT_FOUND', 'Missing week');
-              const weeks = selected.map(week => {
-                const items = rows(week.activities); total += items.length;
-                const kept = items.slice(0, Math.max(0, left)); left -= kept.length;
-                return { ...object(project('Week', week, projection)), activities: kept.map(item => project('Activity', item, projection)) };
+              const page = take(selected.flatMap((week, index) => rows(week.activities).map(item => ({ index, weekId: week.id, item }))),
+                row => [row.weekId, ...key(row.item)]);
+              const byWeek = new Map<number, unknown[]>();
+              for (const row of page.data) {
+                const activities = byWeek.get(row.index) ?? [];
+                activities.push(project('Activity', row.item, projection));
+                byWeek.set(row.index, activities);
+              }
+              const weeks = selected.flatMap((week, index) => {
+                if (cursor && !byWeek.has(index)) return [];
+                const { activities: _items, ...metadata } = week;
+                return [{ ...object(project('Week', metadata, projection)), activities: byWeek.get(index) ?? [] }];
               });
-              Object.assign(meta, { limit: Number(parsed.limit), returnedCount: Math.min(total, Number(parsed.limit)), truncated: total > Number(parsed.limit),
-                hasMore: total > Number(parsed.limit), complete: total > Number(parsed.limit) ? false : null });
               data = { course: project('Course', raw.course, projection), weeks, currentWeek: project('CurrentWeek', raw.currentWeek, projection),
                 categoryScope: { materials: 'modules', assignments: 'modules' }, ...(raw.featureSupport ? { featureSupport: features(raw.featureSupport) } : {}) }; break;
             }
@@ -183,6 +198,7 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
               if (!provider.activity) throw unavailable();
               const raw = safeSource('ActivityDetail', await read(() => provider.activity!(context, String(parsed.courseId), String(parsed.activityId))));
               equalTarget(raw, String(parsed.courseId)); equalTarget(raw, String(parsed.activityId), 'moduleItemId');
+              observed(raw.observedAt);
               data = project('ActivityDetail', raw, projection); break;
             }
             case 'alms_list_assignments': {
@@ -190,7 +206,7 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
               const raw = safeSource('Assignments', await read(() => provider.assignments!(context, String(parsed.courseId), { ...revalidation, signal, validate })));
               equalTarget(raw, String(parsed.courseId)); for (const item of rows(raw.items)) equalTarget(item, String(parsed.courseId));
               data = { courseId: raw.courseId, ...(raw.course ? { course: project('AssignmentCourseContext', raw.course, projection) } : {}),
-                items: take(rows(raw.items), raw.complete).map(item => project('Assignment', item, projection)),
+                items: take(rows(raw.items), key, raw.complete === true).data.map(item => project('Assignment', item, projection)),
                 ...(raw.featureSupport ? { featureSupport: features(raw.featureSupport) } : {}) }; break;
             }
             case 'alms_get_assignment': {
@@ -207,14 +223,15 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
               const courses = rows(raw.courses).map(course => String(course.id));
               if (parsed.courseId && !courses.includes(String(parsed.courseId))) throw new AppError(404, 'NOT_FOUND', 'Missing course');
               if (all.some(item => !courses.includes(String(item.courseId)))) throw invalid();
-              const linked = [...new Set(all.filter(item => item.moduleItemId).map(item => String(item.courseId)))];
+              const selected = parsed.courseId ? all.filter(item => item.courseId === parsed.courseId) : all;
+              const page = take(selected, key);
+              const linked = [...new Set(page.data.filter(item => item.moduleItemId).map(item => String(item.courseId)))];
               const completions = await ownerCompletions(linked);
               const overrides = new Map(completions.map(row => [JSON.stringify([row.courseId, row.activityId]), row.completed]));
               await validate();
               await read(() => provider.validateTasks!({ ...context, sessionTokenHash: principal.sessionTokenHash }, original));
               finalProof = true;
-              const selected = parsed.courseId ? all.filter(item => item.courseId === parsed.courseId) : all;
-              data = { items: take(selected).map(item => ({ ...object(project('SchoolTask', item, projection)), ...(item.moduleItemId
+              data = { items: page.data.map(item => ({ ...object(project('SchoolTask', item, projection)), ...(item.moduleItemId
                 ? { personalCompleted: overrides.get(JSON.stringify([item.courseId, item.moduleItemId])) ?? null } : {}) })),
                 courses: rows(raw.courses).filter(course => !parsed.courseId || course.id === parsed.courseId).map(course => project('Course', course, projection)) }; break;
             }
@@ -226,7 +243,8 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
               if (raw.start !== query.start || raw.end !== query.end || parsed.courseId && all.some(item => item.courseId !== parsed.courseId)) throw invalid();
               const courses = rows(raw.courses).map(course => String(course.id));
               if (all.some(item => !courses.includes(String(item.courseId)))) throw invalid();
-              const linked = [...new Set(all.filter(item => item.type === 'assignment' && item.moduleItemId).map(item => String(item.courseId)))];
+              const page = take(all, key, raw.complete === true);
+              const linked = [...new Set(page.data.filter(item => item.type === 'assignment' && item.moduleItemId).map(item => String(item.courseId)))];
               const completions = await ownerCompletions(linked);
               const overrides = new Map(completions.map(row => [JSON.stringify([row.courseId, row.activityId]), row.completed]));
               await validate();
@@ -234,24 +252,29 @@ export function createMcpReadTools({ provider, store }: { provider: McpReadProvi
               finalProof = true;
               data = { start: raw.start, end: raw.end, timeZone: raw.timeZone,
                 courses: rows(raw.courses).map(course => ({ id: course.id, title: course.title })),
-                items: take(all, raw.complete).map(item => ({ ...object(project('CalendarItem', item, projection)), ...(item.type === 'assignment' && item.moduleItemId
+                items: page.data.map(item => ({ ...object(project('CalendarItem', item, projection)), ...(item.type === 'assignment' && item.moduleItemId
                   ? { personalCompleted: overrides.get(JSON.stringify([item.courseId, item.moduleItemId])) ?? null } : {}) })) }; break;
             }
             case 'alms_get_timetable': {
               if (!provider.timetable) throw unavailable();
               const raw = safeSource('Timetable', await read(() => provider.timetable!(context)));
-              data = { term: raw.term, items: take(rows(raw.items)).map(item => project('Schedule', item, projection)) }; break;
+              observed(raw.observedAt);
+              data = { term: raw.term, items: take(rows(raw.items), key, false, raw.term).data.map(item => project('Schedule', item, projection)) }; break;
             }
             case 'alms_get_attendance': {
               if (!provider.attendance) throw unavailable();
               const raw = safeSource('Attendance', await read(() => provider.attendance!(context, parsed.courseId ? String(parsed.courseId) : undefined)));
               if (parsed.courseId) for (const item of rows(raw.items)) equalTarget(item, String(parsed.courseId));
-              data = { items: take(rows(raw.items)).map(item => project('AttendanceItem', item, projection)) }; break;
+              const page = take(rows(raw.items), key);
+              const times = new Set(page.data.map(item => item.checkedAt));
+              if (times.size === 1) observed(times.values().next().value);
+              data = { items: page.data.map(item => project('AttendanceItem', item, projection)) }; break;
             }
             case 'alms_get_learning_status': {
               if (!provider.learningStatus) throw unavailable();
               const raw = await read(() => provider.learningStatus!(context, { courseId: String(parsed.courseId), lectureId: String(parsed.activityId) }, signal));
               const value = publicVerifiedSchoolResult(raw);
+              observed(value.observedAt);
               data = { courseId: parsed.courseId, activityId: parsed.activityId, schoolResult: project('SchoolResult', value, projection) }; break;
             }
           }

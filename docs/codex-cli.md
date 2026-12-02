@@ -2,7 +2,7 @@
 
 ALMS는 별도 OAuth를 사용하는 조회 전용 Streamable HTTP MCP 서버다. 학교 SSO와 기본 ALMS 로그인을 먼저 완료하고, MCP 동의 화면에서 본인 계정·`alms-codex`·조회 권한을 확인한다. 학교 비밀번호나 학교 토큰을 Codex 설정에 넣지 않는다.
 
-현재 소스의 지원 범위는 [MCP 계약](mcp-contract.md)을 따른다. 도구12개, `alms:read` scope, 사전 등록한 native client `alms-codex`를 제공한다. MCP로 자동수강·진도 보고·과제 제출·개인 완료 변경·PDF/첨부 bytes를 수행하지 않는다. 목록은 최대200개이며 cursor pagination은 아직 없다.
+현재 소스의 지원 범위는 [MCP 계약](mcp-contract.md)을 따른다. 도구12개, `alms:read` scope, 사전 등록한 native client `alms-codex`를 제공한다. MCP로 자동수강·진도 보고·과제 제출·개인 완료 변경·PDF/첨부 bytes를 수행하지 않는다. 한 페이지는 최대200개다. 목록의 `meta.nextCursor`를 같은 도구와 학기·강좌·주차·기간에 적용해 다음 페이지를 이어 읽는다.
 
 ## 검증 범위
 
@@ -87,6 +87,6 @@ OAuth client ID를 지정하지 않으면 Codex가 CIMD/DCR 등록을 시도할 
 - `SCHOOL_AUTH_REQUIRED`: MCP 동의와 별개로 학교 인증을 갱신해야 한다. 학교 입력을 자동 우회하지 않는다.
 - `MCP_INVALID_ARGUMENTS`: 실제 광고된 schema의 ID·기간·모드를 확인한다.
 - `MCP_BUSY`/`MCP_TIMEOUT`: 진행 중 조회나 학교 지연을 확인한다. 동시 호출·무한 재시도를 늘리지 않는다.
-- `hasMore:true`/`complete:false`: 잘린 목록이다. 학기·강좌·주차·기간으로 범위를 좁히며 나머지를 이미 확인한 것으로 요약하지 않는다.
+- `hasMore:true`: 같은 조회 범위의 다음 호출에 `meta.nextCursor`를 전달한다. 다음 페이지에는 `refresh`를 보내지 않는다. `MCP_CURSOR_STALE`이면 첫 페이지부터 다시 조회한다. 끝까지 읽어도 `complete:null`이면 학교 원본의 전체 범위를 단정하지 않는다.
 
 `codex mcp logout alms`는 로컬 OAuth 인증정보 제거이며 서버 revocation 성공과 구분한다. `codex mcp remove alms`는 상시 등록 항목 제거다. 다른 서버나 사용자의 인증 저장소를 전체 삭제하지 않는다.

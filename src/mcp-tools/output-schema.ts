@@ -1,4 +1,5 @@
 import { httpSchemas, type JsonSchema } from '../contracts/http-openapi.js';
+import { cursorPattern } from './pagination.js';
 
 const excluded = new Set(['sourceUrl', 'materialViewerUrl', 'url', 'playbackAvailable', 'manualVideoAvailable',
   'manualVideoReportAvailable', 'manualVideoProgressMode', 'materialContentAvailable', 'materialViewAvailable', 'downloadAvailable']);
@@ -7,7 +8,7 @@ const readFeatures = ['authentication', 'courses', 'course_terms', 'weeks', 'not
 const errorCodes = ['MCP_READ_FAILED', 'MCP_INVALID_ARGUMENTS', 'AUTH_REQUIRED', 'MCP_AUTH_REQUIRED', 'MCP_SCOPE_INSUFFICIENT',
   'SCHOOL_AUTH_REQUIRED', 'SCHOOL_AUTH_FAILED', 'SCHOOL_SESSION_CHANGED', 'SCHOOL_UPSTREAM_UNAVAILABLE', 'MCP_SOURCE_INVALID',
   'MCP_RESPONSE_TOO_LARGE', 'MCP_FEATURE_UNAVAILABLE', 'MCP_CANCELLED', 'SCHOOL_PROVIDER_UNAVAILABLE', 'MCP_RESOURCE_UNSUPPORTED',
-  'MCP_TIMEOUT', 'MCP_BUSY', 'RATE_LIMITED', 'NOT_FOUND'];
+  'MCP_TIMEOUT', 'MCP_BUSY', 'RATE_LIMITED', 'NOT_FOUND', 'MCP_CURSOR_STALE'];
 const bool: JsonSchema = { type: 'boolean' };
 const object = (properties: Record<string, JsonSchema>, required = Object.keys(properties)): JsonSchema => ({
   type: 'object', properties, required, additionalProperties: false,
@@ -91,12 +92,16 @@ const lists = new Set(['alms_list_terms', 'alms_list_courses', 'alms_get_course'
   'alms_get_calendar', 'alms_get_timetable', 'alms_get_attendance']);
 /** Success and normalized tool errors have explicit, mutually exclusive envelopes. */
 export function mcpOutputSchema(name: string): JsonSchema {
-  const meta = object({ source: { const: name === 'alms_get_capabilities' ? 'ALMS' : 'school' }, schoolRecordWrites: { const: false }, textTruncated: bool,
+  const base = { source: { const: name === 'alms_get_capabilities' ? 'ALMS' : 'school' }, schoolRecordWrites: { const: false }, textTruncated: bool };
+  const meta = object({ ...base, sourceCheckedAt: { type: 'string', format: 'date-time' },
+    refreshRequested: { type: 'string', enum: ['1', 'resource'] },
     ...(lists.has(name) ? { limit: { type: 'integer', minimum: 1, maximum: 200 }, returnedCount: { type: 'integer', minimum: 0, maximum: 200 },
-      hasMore: bool, truncated: bool, complete: { anyOf: [bool, { type: 'null' }] } } : {}) });
+      hasMore: bool, truncated: bool, complete: { anyOf: [bool, { type: 'null' }] },
+      nextCursor: { type: 'string', pattern: cursorPattern.source } } : {}) },
+  [...Object.keys(base), ...(lists.has(name) ? ['limit', 'returnedCount', 'hasMore', 'truncated', 'complete'] : [])]);
   if (lists.has(name)) meta.allOf = [{ if: { properties: { hasMore: { const: true } } },
-    then: { properties: { truncated: { const: true }, complete: { const: false } } },
-    else: { properties: { truncated: { const: false }, complete: { anyOf: [{ const: true }, { type: 'null' }] } } } }];
+    then: { required: ['nextCursor'], properties: { truncated: { const: true }, complete: { const: false } } },
+    else: { not: { required: ['nextCursor'] }, properties: { truncated: { const: false }, complete: { anyOf: [{ const: true }, { type: 'null' }] } } } }];
   const success = object({ data: dataFor(name), meta });
   const failure = object({ error: object({ code: { type: 'string', enum: errorCodes }, message: { type: 'string', maxLength: 256 }, schoolReauthenticationRequired: bool }) });
   return structuredClone({ type: 'object', oneOf: [success, failure] });
