@@ -12,8 +12,11 @@ export function createPager(key = randomBytes(32)) {
   return function page<T>(items: readonly T[], identity: (item: T) => unknown, scope: readonly unknown[],
     limit: number, cursor: string | undefined, sourceComplete: boolean) {
     const offset = cursor ? Number(cursor.split('.')[0]) : 0;
-    const collection = createHash('sha256').update(JSON.stringify(items.map(identity))).digest('base64url');
-    const mac = (at: number) => createHmac('sha256', key).update(JSON.stringify([1, scope, collection, at])).digest('base64url');
+    let collection: string | undefined;
+    const mac = (at: number) => {
+      collection ??= createHash('sha256').update(JSON.stringify(items.map(identity))).digest('base64url');
+      return createHmac('sha256', key).update(JSON.stringify([1, scope, collection, at])).digest('base64url');
+    };
     if (cursor) {
       const tag = cursor.split('.')[1]!;
       if (offset >= items.length || !timingSafeEqual(Buffer.from(tag), Buffer.from(mac(offset)))) throw pageExpired();

@@ -106,8 +106,8 @@ export async function registerMcpRoutes(app: FastifyInstance, options: McpRouteO
         controller.abort();
         request.raw.off('aborted', disconnect);
         reply.raw.off('close', disconnect);
-        await handler?.close();
-        activeRequests--;
+        try { await handler?.close(); }
+        finally { activeRequests--; }
       }
     },
   });

@@ -181,7 +181,7 @@ CLI 버전이나 명령 형식만으로 프로토콜 상호운용 성공을 판�
 | `alms_get_attendance` | `courseId?`, `limit?` | 학교 차시 출결. 영상 진도·개별 출석·인정값과 구분 |
 | `alms_get_learning_status` | `courseId`, `activityId` | 해당 활동의 fresh 학교 진도·근거. 재생·보고·완료 변경 없음 |
 
-`limit`은 기본 50, 1–200이다. `maxTextChars`는 기본 10,000, 100–30,000이며 텍스트를 자르면 `meta.textTruncated`로 표시한다. 목록 cap은 응답 크기 제한이지 cursor pagination이 아니다. 다음 페이지 cursor를 제공한다고 가정하지 않는다.
+`limit`은 한 페이지의 최대 항목 수로, 기본 50, 1–200이다. `maxTextChars`는 기본 10,000, 100–30,000이며 텍스트를 자르면 `meta.textTruncated`로 표시한다.
 
 ### 명시적 원본 재검증
 
@@ -199,7 +199,7 @@ MCP 도구의 기존30초 예산과 caller 취소·권한 재검사는 그대로
 
 `meta`는 `source: school|ALMS`, `schoolRecordWrites:false`, `textTruncated`와 목록의 `limit`, `returnedCount`, `hasMore`, `truncated`, `complete`를 포함할 수 있다. `complete:null`은 전체성 미확인이다. cap을 적용하면 `complete:false`이며, 잘린 결과를 전체 결과로 표현하지 않는다.
 
-- 학기·강좌·강좌 주차 활동·과제 목록·할 일·캘린더·시간표·차시 출결은 `limit`과 선택적 `cursor`를 받는다. 첫 페이지는 `cursor`를 생략한다. `meta.nextCursor`가 있으면 같은 도구의 동일한 학기·강좌·주차·기간에 전달한다. `limit`은 줄일 수 있다. 주차 활동 페이지의 항목 수는 강좌 전체의 활동 수이고, 후속 페이지의 `weeks`는 해당 활동의 주차만 포함한다.
+- 학기·강좌·강좌 주차 활동·과제 목록·할 일·캘린더·시간표·차시 출결은 `limit`과 선택적 `cursor`를 받는다. 첫 페이지는 `cursor`를 생략한다. `meta.nextCursor`가 있으면 같은 도구의 동일한 학기·강좌·주차·기간에 전달한다. 주차 조회에서 `limit`은 활동 개수를 세며, 후속 페이지의 `weeks`는 그 페이지에 활동이 있는 주차만 포함한다.
 - 다음 페이지에서도 소유권과 원래 승인, 학교 조회 조건을 재검증한다. 커서는 서버가 확인한 정렬과 항목 ID에 결합되며, 다른 데이터 조회 권한을 주지 않는다. 정렬·항목 목록이 바뀌거나 서버가 재시작되면 `MCP_CURSOR_STALE`을 반환할 수 있다. 그때 첫 페이지부터 읽는다. 페이지 전체를 고정한 서버 스냅샷은 아니므로 같은 행의 변경 가능한 값은 다음 조회에서 달라질 수 있다.
 - 강제 재조회는 첫 페이지에서만 요청한다. `meta.refreshRequested`는 선택한 모드이며 학교 원본 확인 시각이 아니다. `meta.sourceCheckedAt`은 제공자가 증명한 원본 확인 시각이 있을 때만 나온다(시간표·활동·학습 상태·조회 시각이 동일한 차시 출결 페이지). 값이 없으면 전체 목록의 최신 시각을 추정하지 않는다.
 - 시간표의 `term`은 학교가 실제 선택한 학기다. 학교가 수강신청 자료가 없음을 명시한 경우 `items: []`로 반환하며, 학교 오류·인증 오류·검증하지 못한 HTML은 빈 시간표로 표현하지 않는다. `featureSupport`의 미지원·권한·비활성 이유를 빈 목록과 구분한다.
