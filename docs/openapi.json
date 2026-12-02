@@ -21946,6 +21946,10 @@
                 "type": "null"
               }
             ]
+          },
+          "observedAt": {
+            "type": "string",
+            "format": "date-time"
           }
         },
         "required": [

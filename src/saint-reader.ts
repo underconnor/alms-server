@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { SchoolHttpClient, SaintTimetableClient, parseUsaintIdentity, type SaintTimetable } from '@alms/ssu-api';
+import { SchoolHttpClient, parseUsaintIdentity, type SaintTimetable } from '@alms/ssu-api';
 import { z } from 'zod';
 import { decryptSchoolSession, encryptSchoolSession } from './crypto.js';
 import { AppError } from './errors.js';
@@ -7,6 +7,7 @@ import { normalizeSchoolReadError } from './school-read.js';
 import { withSchoolSessionLock, type SchoolSessionLockRunner } from './school-session-lock.js';
 import { schoolCacheTtl, type SchoolReadCache } from './school-read-cache.js';
 import { saintIdentityPage, verifySaintIdentityWithReread } from './saint-identity.js';
+import { readSaintTimetable } from './saint-timetable.js';
 
 const stateSchema = z.object({ version: z.literal(1), generation: z.uuid().optional(), identity: z.object({ studentId: z.string().regex(/^\d{6,12}$/) }).passthrough(), jar: z.unknown() }).passthrough();
 type Store = {
@@ -15,7 +16,7 @@ type Store = {
   replaceEncryptedSchoolSession(owner: string, provider: string, previous: string, next: string): Promise<boolean>;
 };
 export type Schedule = { id: string; courseId: string | null; courseTitle: string; dayOfWeek: number; startTime: string; endTime: string; room: string | null; professor: string | null };
-export interface SaintReader { timetable(owner: string): Promise<{ term: string; entries: Schedule[] }> }
+export interface SaintReader { timetable(owner: string): Promise<{ term: string; entries: Schedule[]; observedAt?: string }> }
 type Connector = (state: z.infer<typeof stateSchema>, signal?: AbortSignal) => Promise<{ timetable: SaintTimetable; jar: unknown }>;
 const open: Connector = async (state, signal) => {
   const scopedFetch: typeof fetch | undefined = signal ? async (input, init) => {
@@ -27,7 +28,7 @@ const open: Connector = async (state, signal) => {
   const http = SchoolHttpClient.fromSessionJar(state.jar, scopedFetch);
   const studentId = state.identity.studentId;
   await verifySaintIdentityWithReread(http, studentId, async () => parseUsaintIdentity((await http.get(saintIdentityPage)).body, studentId));
-  const timetable = await new SaintTimetableClient(http).read();
+  const timetable = await readSaintTimetable(http);
   return { timetable, jar: await http.jar.serialize() };
 };
 const semesters = { '090': '1학기', '091': '여름학기', '092': '2학기', '093': '겨울학기' };
@@ -75,7 +76,7 @@ export function createSaintReader(store: Store, key: Buffer, connect: Connector 
       const term = `${response.timetable.selectedYear}년 ${semesters[response.timetable.selectedSemester]}`;
       const entries = response.timetable.entries.map((entry, index) => ({ ...entry, courseId: null,
         id: createHash('sha256').update(JSON.stringify([term, entry, index])).digest('hex').slice(0, 24) }));
-      const value = { term, entries };
+      const value = { term, entries, observedAt: new Date().toISOString() };
       if (durable) await durable.put(scope(updated), value, schoolCacheTtl('saint:timetable')).catch(() => false);
       await currentSession(updated);
       for (const [ownerKey, entry] of cache) if (entry.expiresAt <= Date.now()) cache.delete(ownerKey);

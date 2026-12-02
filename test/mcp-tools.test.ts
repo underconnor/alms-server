@@ -95,11 +95,51 @@ test('provider reads receive only the authenticated owner; extra provider fields
 test('courses and assignments expose explicit output truncation without forging complete source coverage', async () => {
   const courses = await call({ ...base(), courses: async () => ({ items: [course, { ...course, id: '11' }], term: null, selectedTermId: null }) },
     'alms_list_courses', { limit: 1 });
-  assert.deepEqual(payload(courses).meta, { source: 'school', schoolRecordWrites: false, textTruncated: false, limit: 1,
+  const { nextCursor, ...first } = payload(courses).meta;
+  assert.equal(typeof nextCursor, 'string');
+  assert.deepEqual(first, { source: 'school', schoolRecordWrites: false, textTruncated: false, limit: 1,
     returnedCount: 1, hasMore: true, truncated: true, complete: false });
   const assignments = await call({ ...base(), assignments: async () => assignmentListFixture() }, 'alms_list_assignments', { courseId: '10' });
   assert.equal(payload(assignments).meta.complete, true);
   assert.equal(payload(assignments).meta.hasMore, false);
+});
+
+test('MCP pagination continues once per offset, rechecks authority, and refuses cursors from changed or separate views', async () => {
+  let ids = ['10', '11', '12'];
+  const provider = { ...base(), courses: async (_ctx: any, options: any) => ({
+    term: course.term, selectedTermId: options.termId ?? null,
+    items: ids.map(id => ({ ...course, id, ...(options.termId ? { termId: options.termId } : {}) })),
+  }) };
+  const tools = createMcpReadTools({ provider, store });
+  const page = async (args: unknown, auth = principal()) => {
+    const out = await tools.call('alms_list_courses', args, auth, { signal: signal() });
+    assert.equal(outputValidators.get('alms_list_courses')!(out.structuredContent), true);
+    return payload(out);
+  };
+  const first = await page({ limit: 1 });
+  const cursor = first.meta.nextCursor;
+  const second = await page({ cursor, limit: 2 });
+  assert.deepEqual(second.data.items.map((row: any) => row.id), ['11', '12']);
+  assert.equal(second.meta.nextCursor, undefined);
+  assert.equal((await page({ cursor, termId: '22' })).error.code, 'MCP_CURSOR_STALE');
+  assert.equal((await page({ cursor }, principal({ authorizationId: 'different' }))).error.code, 'MCP_CURSOR_STALE');
+  assert.equal((await page({ cursor }, principal({ userId: 'different' }))).error.code, 'MCP_CURSOR_STALE');
+  assert.equal((await page({ cursor }, principal({ validate: async () => { throw new AppError(401, 'MCP_AUTH_REQUIRED', 'revoked'); } }))).error.code, 'MCP_AUTH_REQUIRED');
+  ids = ['11', '10', '12'];
+  assert.equal((await page({ cursor })).error.code, 'MCP_CURSOR_STALE');
+});
+
+test('a fresh read belongs to the first page and reports a request separately from a known school observation', async () => {
+  const tools = createMcpReadTools({ provider: { ...base(), activity: async () => activity(), timetable: async () => ({
+    term: '2026년 겨울학기', items: [], observedAt: '2026-12-03T01:00:00Z',
+  }) }, store });
+  const read = (name: string, args: unknown) => tools.call(name, args, principal(), { signal: signal() }).then(payload);
+  assert.equal((await read('alms_get_course', { courseId: '10', cursor: '1.' + 'a'.repeat(43), refresh: 'resource' })).error.code, 'MCP_INVALID_ARGUMENTS');
+  assert.equal((await read('alms_get_activity', { courseId: '10', activityId: '100' })).meta.sourceCheckedAt, activity().observedAt);
+  const schedule = await read('alms_get_timetable', {});
+  assert.equal(schedule.meta.sourceCheckedAt, '2026-12-03T01:00:00Z');
+  assert.equal(schedule.data.term, '2026년 겨울학기');
+  assert.deepEqual(schedule.data.items, []);
 });
 
 test('course output retains canonical week relations and caps activities without leaking unknown category fields', async () => {

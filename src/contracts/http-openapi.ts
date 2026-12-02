@@ -90,7 +90,7 @@ export const httpSchemas: Record<string, JsonSchema> = {
     availability: object({ weeks: enumeration('available', 'unavailable'), notices: enumeration('available', 'unavailable'),
       materials: enumeration('available', 'unavailable'), assignments: enumeration('available', 'unavailable'), quizzes: enumeration('available', 'unavailable') }) }),
   Schedule: object(scheduleFields),
-  Timetable: object({ items: array(ref('Schedule')), term: nullable(text) }),
+  Timetable: object({ items: array(ref('Schedule')), term: nullable(text), observedAt: instant }, ['items', 'term']),
   SchoolTask: object({ id: text, courseId: identifier, courseTitle: text, title: text, type: activityFields.type,
     dueAt: nullable(instant), sourceUrl: { type: 'null' }, schoolStatus: { type: 'null' }, progressPercent: { type: 'null' },
     playbackAvailable: { const: false }, todoSource: { const: 'school_todo' }, assignmentId: schoolId, ...completionFields },

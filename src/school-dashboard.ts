@@ -68,7 +68,8 @@ export function createCombinedDashboard(saint: SaintReader, lms?: DashboardReade
     timetable: async context => {
       const value = await saint.timetable(context.userId);
       const catalog = lms && value.entries.length ? await optionalCatalog(lms, context.userId, waits.optionalCatalogMs) : null;
-      return { items: mapScheduleCourses(value.entries, catalog?.courses ?? [], value.term), term: value.term };
+      return { items: mapScheduleCourses(value.entries, catalog?.courses ?? [], value.term), term: value.term,
+        ...(value.observedAt ? { observedAt: value.observedAt } : {}) };
     },
     dashboard: async (context, options) => {
       const overview = options?.detail === 'overview';
